@@ -11,15 +11,15 @@
 export const ARG_TZ_OFFSET_MS = -3 * 60 * 60 * 1000;
 
 /**
- * Ventana del "finde" (viernes 00:00 → lunes 23:59 en hora ARG).
- * Correcta incluso corriendo en UTC (serverless): calcula el día
- * local en UTC-3 y devuelve límites absolutos (epoch).
+- Ventana del "finde" (viernes 00:00 → lunes 23:59 en hora ARG).
+- Correcta incluso corriendo en UTC (serverless): calcula el día
+- local en UTC-3 y devuelve límites absolutos (epoch).
  *
- * Regla: el finde EN CURSO es viernes→lunes. Por eso el LUNES sigue
- * perteneciendo al finde que recién termina (puede haber partidos ese
- * día). Recién desde el MARTES se muestra la fecha siguiente.
- * (Antes el lunes saltaba directo al próximo viernes y aparecían los
- *  partidos de la fecha siguiente con la actual todavía en juego.)
+- Regla: el finde EN CURSO es viernes→lunes. Por eso el LUNES sigue
+- perteneciendo al finde que recién termina (puede haber partidos ese
+- día). Recién desde el MARTES se muestra la fecha siguiente.
+- (Antes el lunes saltaba directo al próximo viernes y aparecían los
+-  partidos de la fecha siguiente con la actual todavía en juego.)
  */
 export function weekendWindowArg(now: Date): { start: Date; end: Date } {
   const localNow = new Date(now.getTime() + ARG_TZ_OFFSET_MS); // "hora ARG" como si fuera UTC
@@ -42,6 +42,21 @@ export function weekendWindowArg(now: Date): { start: Date; end: Date } {
   return { start, end };
 }
 
+/**
+ * Inicio de la semana en curso en hora ARG (UTC-3):
+ * Lunes 00:00:00.000 ARG expresado como epoch UTC.
+ */
+export function weekStartArg(now: Date): Date {
+  const localNow = new Date(now.getTime() + ARG_TZ_OFFSET_MS);
+  const day = localNow.getUTCDay(); // 0=dom, 1=lun ... 6=sáb
+  const diffToMonday = day === 0 ? -6 : 1 - day;
+  const mondayLocal = new Date(
+    Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), localNow.getUTCDate(), 0, 0, 0, 0)
+  );
+  mondayLocal.setUTCDate(mondayLocal.getUTCDate() + diffToMonday);
+  return new Date(mondayLocal.getTime() - ARG_TZ_OFFSET_MS);
+}
+
 const TIMBO_BASE = "https://admin.timbo.futbol/api";
 const TIMBO_HEADERS = {
   "User-Agent": "jh-futsal-sync/1.0",
@@ -54,6 +69,15 @@ const TIMBO_HEADERS = {
 // Se puede descubrir dinámicamente desde el torneo; acá queda
 // pinneado porque la edición activa es estable durante el torneo.
 export const TIMBO_EDITION_ID = 836000892; // clausura-2026-31
+export function getActiveEditionIds(): number[] {
+  const raw = process.env.TIMBO_EDITION_IDS;
+  if (!raw) return [TIMBO_EDITION_ID];
+  const ids = raw
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  return ids.length > 0 ? ids : [TIMBO_EDITION_ID];
+}
 export const TIMBO_TOURNAMENT_SLUG = "competencia-oficial-apfs";
 
 export interface ITimboPosition {
@@ -91,8 +115,12 @@ export async function timboFetch(path: string): Promise<unknown> {
 }
 
 /** Partidos de una zona (categoría) en una ronda. Devuelve [] si no hay. */
-export async function getZoneMatches(zoneId: number, round: number): Promise<ITimboMatch[]> {
-  const url = `/embeded/editions/${TIMBO_EDITION_ID}/fixtures/${zoneId}?round=${round}`;
+export async function getZoneMatches(
+  zoneId: number,
+  round: number,
+  editionId: number = TIMBO_EDITION_ID
+): Promise<ITimboMatch[]> {
+  const url = `/embeded/editions/${editionId}/fixtures/${zoneId}?round=${round}`;
   const json = (await timboFetch(url)) as { matches?: ITimboMatch[] } | null;
   if (!json || !Array.isArray(json.matches)) return [];
   return json.matches.filter((m) => m && typeof m.id === "number");
@@ -168,19 +196,24 @@ export function parseActiveZones(json: unknown): ITimboActiveZone[] {
 }
 
 /** Categorías de la edición activa (con rondas actual y total). */
-export async function getEditionCategories(): Promise<ITimboCategory[]> {
-  return parseEditionCategories(await timboFetch(`/embeded/editions/${TIMBO_EDITION_ID}/categories`));
+export async function getEditionCategories(editionId: number = TIMBO_EDITION_ID): Promise<ITimboCategory[]> {
+  return parseEditionCategories(await timboFetch(`/embeded/editions/${editionId}/categories`));
 }
 
 /** Zonas con partidos en la ronda N de la edición (descubre playoffs). */
-export async function getActiveZones(round: number): Promise<ITimboActiveZone[]> {
-  return parseActiveZones(await timboFetch(`/embeded/editions/${TIMBO_EDITION_ID}/fixtures?round=${round}`));
+export async function getActiveZones(round: number, editionId: number = TIMBO_EDITION_ID): Promise<ITimboActiveZone[]> {
+  return parseActiveZones(await timboFetch(`/embeded/editions/${editionId}/fixtures?round=${round}`));
 }
 
 /** Config del club para un nombre de categoría TIMBO (normalizado), o null. */
 export function clubZoneByName(categoryName: string): IClubZoneMapping | null {
   const n = norm(categoryName);
-  return CLUB_ZONES.find((z) => norm(z.timboCategoryName) === n) ?? null;
+  if (!n) return null;
+  return (
+    CLUB_ZONES.find((z) => norm(z.timboCategoryName) === n) ??
+    CLUB_ZONES.find((z) => n.includes(norm(z.timboCategoryName))) ??
+    null
+  );
 }
 
 /** Normaliza para comparar: mayúsculas sin tildes ni espacios extra. */
@@ -199,9 +232,9 @@ export function involvesClub(m: ITimboMatch): boolean {
 }
 
 /**
- * Datos del club dentro del partido: rival e isHome, detectando el nombre
- * TIMBO real del club ("JOSÉ HERNÁNDEZ A/C/NEGRO..."), no el nombre del Team
- * en nuestra BD (ej. "C20" vs "JOSE HERNÁNDEZ A").
+- Datos del club dentro del partido: rival e isHome, detectando el nombre
+- TIMBO real del club ("JOSÉ HERNÁNDEZ A/C/NEGRO..."), no el nombre del Team
+- en nuestra BD (ej. "C20" vs "JOSE HERNÁNDEZ A").
  */
 export function clubInfoFromMatch(m: ITimboMatch): { isHome: boolean; rival: string } {
   const isClub = (p: ITimboPosition) => norm(p.roster?.team?.name).startsWith("JOSE HERNANDEZ");
@@ -213,10 +246,10 @@ export function clubInfoFromMatch(m: ITimboMatch): { isHome: boolean; rival: str
 }
 
 /**
- * Resultado del partido para el club: los goles de TIMBO vienen alineados
- * por índice con `positions` (home en 0, visita en 1). Devuelve null si el
- * partido no está cerrado o TIMBO no publica el resultado todavía
- * (goals puede venir como [2] o [] durante el desarrollo del partido).
+- Resultado del partido para el club: los goles de TIMBO vienen alineados
+- por índice con `positions` (home en 0, visita en 1). Devuelve null si el
+- partido no está cerrado o TIMBO no publica el resultado todavía
+- (goals puede venir como [2] o [] durante el desarrollo del partido).
  */
 export function resultFromMatch(m: ITimboMatch): { clubGoals: number; rivalGoals: number } | null {
   if (!m.closed || m.show_result !== 1) return null;
@@ -264,6 +297,11 @@ export const CLUB_ZONES: IClubZoneMapping[] = [
       { timboName: "JOSE HERNANDEZ C", clubTeamName: "JH C" },
       { timboName: "JOSE HERNANDEZ NEGRO", clubTeamName: "JH NEGRO" },
     ],
+  },
+  {
+    categoryZone: 207747613,
+    timboCategoryName: "COPA PARANÁ MASCULINA",
+    teams: [{ timboName: "JOSE HERNANDEZ A", clubTeamName: "JH ELITE" }],
   },
 ];
 
