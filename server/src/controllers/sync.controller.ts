@@ -1,10 +1,20 @@
 import { Request, Response } from "express";
 import { prisma } from "../config.js";
 import {
-  getZoneMatches, getEditionCategories, getActiveZones, clubZoneByName,
-  clubTeamForMatch, clubInfoFromMatch, resultFromMatch,
-  weekendWindowArg, weekStartArg, getActiveEditionIds,
-  ITimboMatch, ITimboCategory, ITimboActiveZone, IClubZoneMapping,
+  getZoneMatches,
+  getEditionCategories,
+  getActiveZones,
+  clubZoneByName,
+  clubTeamForMatch,
+  clubInfoFromMatch,
+  resultFromMatch,
+  weekendWindowArg,
+  weekStartArg,
+  getActiveEditionIds,
+  ITimboMatch,
+  ITimboCategory,
+  ITimboActiveZone,
+  IClubZoneMapping,
 } from "../lib/timbo.js";
 import { adaptTimboMatch } from "../adapters/timbo.adapter.js";
 
@@ -59,10 +69,14 @@ export async function runTimboSync(now = new Date()): Promise<{
   const editionIds = getActiveEditionIds();
   const window = extendedWindow(now);
   const details: string[] = [];
-  let synced = 0, created = 0, updated = 0, removed = 0;
+  let synced = 0,
+    created = 0,
+    updated = 0,
+    removed = 0;
   const seenIds = new Set<number>();
   const perZone: Record<string, number> = {};
   const perCategory = new Map<string, number>();
+  let anyEditionSucceeded = false;
 
   const teamCache = new Map<string, { id: string } | null>();
 
@@ -85,9 +99,10 @@ export async function runTimboSync(now = new Date()): Promise<{
       details.push(`edición ${editionId}: sin categorías del club`);
       continue;
     }
+    anyEditionSucceeded = true;
 
-    // Rondas a escanear: de 1 hasta la mayor ronda total (incluye playoffs).
-    const endRound = Math.max(...clubCats.map((x) => x.cat.round_count));
+    // Rondas a escanear: de 1 hasta la mayor ronda total (cubre fase de grupos y eliminación directa).
+    const endRound = Math.max(1, ...clubCats.map((x) => x.cat.round_count));
 
     for (let r = 1; r <= endRound; r++) {
       let active: ITimboActiveZone[];
@@ -98,6 +113,8 @@ export async function runTimboSync(now = new Date()): Promise<{
         continue;
       }
 
+      // Incluye tanto zonas de fase regular como llaves de eliminación directa
+      // que pertenezcan a una categoría del club y tengan partidos (count_matches > 0).
       const targets: Array<{ zone: ITimboActiveZone; cfg: IClubZoneMapping }> = [];
       for (const z of active) {
         if (z.count_matches === 0) continue;
@@ -169,7 +186,8 @@ export async function runTimboSync(now = new Date()): Promise<{
             },
           });
           synced++;
-          if (prev) updated++; else created++;
+          if (prev) updated++;
+          else created++;
           perCategory.set(t.cfg.timboCategoryName, (perCategory.get(t.cfg.timboCategoryName) ?? 0) + 1);
         }
       }
@@ -180,14 +198,16 @@ export async function runTimboSync(now = new Date()): Promise<{
     details.push(`${catName}: ${count} partido(s)`);
   }
 
-  const stale = await prisma.match.deleteMany({
-    where: {
-      dateTime: { gte: window.start, lte: window.end },
-      timboId: { not: null },
-      ...(seenIds.size > 0 ? { NOT: [{ timboId: { in: [...seenIds] } }] } : {}),
-    },
-  });
-  removed = stale.count;
+  if (anyEditionSucceeded) {
+    const stale = await prisma.match.deleteMany({
+      where: {
+        dateTime: { gte: window.start, lte: window.end },
+        timboId: { not: null },
+        ...(seenIds.size > 0 ? { NOT: [{ timboId: { in: [...seenIds] } }] } : {}),
+      },
+    });
+    removed = stale.count;
+  }
 
   await saveState({
     editionId: editionIds[0],
@@ -202,7 +222,10 @@ export async function runTimboSync(now = new Date()): Promise<{
     editionId: editionIds[0],
     editionIds,
     window: { start: window.start.toISOString(), end: window.end.toISOString() },
-    synced, created, updated, removed,
+    synced,
+    created,
+    updated,
+    removed,
     perZone,
     details,
   };
