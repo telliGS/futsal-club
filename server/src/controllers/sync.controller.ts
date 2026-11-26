@@ -3,13 +3,12 @@ import { prisma } from "../config.js";
 import {
   getZoneMatches, getEditionCategories, getActiveZones, clubZoneByName,
   clubTeamForMatch, clubInfoFromMatch, resultFromMatch,
-  weekendWindowArg, ARG_TZ_OFFSET_MS,
-  TIMBO_EDITION_ID, ITimboMatch, ITimboCategory, ITimboActiveZone, IClubZoneMapping,
+  weekendWindowArg, weekStartArg, getActiveEditionIds,
+  ITimboMatch, ITimboCategory, ITimboActiveZone, IClubZoneMapping,
 } from "../lib/timbo.js";
 import { adaptTimboMatch } from "../adapters/timbo.adapter.js";
 
 const SYNC_TOKEN = process.env.TIMBO_SYNC_TOKEN;
-const PARTIDO_EN_CURSO_WINDOW_MS = 2 * 3_600_000;
 const ZONE_FETCH_CONCURRENCY = 6;
 
 async function saveState(payload: Record<string, unknown>): Promise<void> {
@@ -22,8 +21,8 @@ async function saveState(payload: Record<string, unknown>): Promise<void> {
 
 function extendedWindow(now: Date): { start: Date; end: Date } {
   const { end: weekendEnd } = weekendWindowArg(now);
-  const localNow = new Date(now.getTime() + ARG_TZ_OFFSET_MS);
-  const start = new Date(localNow.getTime() - PARTIDO_EN_CURSO_WINDOW_MS);
+  // Arranca el lunes 00:00 ARG de la semana en curso (cubre Copa ARZ entre semana)
+  const start = weekStartArg(now);
   // Cubre también el finde SIGUIENTE: TIMBO publica el fixture con varios
   // días de anticipación y estos partidos deben cargarse de una.
   const nextEnd = new Date(weekendEnd);
@@ -48,6 +47,7 @@ async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise
 export async function runTimboSync(now = new Date()): Promise<{
   ok: boolean;
   editionId: number;
+  editionIds: number[];
   window: { start: string; end: string };
   synced: number;
   created: number;
@@ -56,6 +56,7 @@ export async function runTimboSync(now = new Date()): Promise<{
   perZone: Record<string, number>;
   details: string[];
 }> {
+  const editionIds = getActiveEditionIds();
   const window = extendedWindow(now);
   const details: string[] = [];
   let synced = 0, created = 0, updated = 0, removed = 0;
@@ -65,112 +66,118 @@ export async function runTimboSync(now = new Date()): Promise<{
 
   const teamCache = new Map<string, { id: string } | null>();
 
-  // 1. Categorías de la edición → solo las del club (match por nombre).
-  const categories: ITimboCategory[] = await getEditionCategories();
-  const clubCats: Array<{ cat: ITimboCategory; cfg: IClubZoneMapping }> = [];
-  for (const cat of categories) {
-    const cfg = clubZoneByName(cat.name);
-    if (cfg) clubCats.push({ cat, cfg });
-  }
-  if (clubCats.length === 0) throw new Error("TIMBO no devolvió categorías del club");
-
-  // Rondas a escanear: de 1 hasta la mayor ronda total (incluye playoffs).
-  // Se descubren las zonas activas por ronda: las fases de playoff (4tos,
-  // semis, finales, Vuelta...) son zonas con IDs nuevos que no están en
-  // CLUB_ZONES y solo aparecen en `fixtures?round=N`.
-  const endRound = Math.max(...clubCats.map((x) => x.cat.round_count));
-
-  for (let r = 1; r <= endRound; r++) {
-    let active: ITimboActiveZone[];
+  for (const editionId of editionIds) {
+    // 1. Categorías de la edición → solo las del club (match por nombre).
+    let categories: ITimboCategory[];
     try {
-      active = await getActiveZones(r);
+      categories = await getEditionCategories(editionId);
     } catch (e) {
-      details.push(`ronda ${r}: error descubriendo zonas (${(e as Error).message})`);
+      details.push(`edición ${editionId}: error leyendo categorías (${(e as Error).message})`);
       continue;
     }
 
-    const targets: Array<{ zone: ITimboActiveZone; cfg: IClubZoneMapping }> = [];
-    for (const z of active) {
-      if (z.count_matches === 0) continue;
-      const hit = clubCats.find((x) => x.cat.id === z.categoryZone);
-      if (hit) targets.push({ zone: z, cfg: hit.cfg });
+    const clubCats: Array<{ cat: ITimboCategory; cfg: IClubZoneMapping }> = [];
+    for (const cat of categories) {
+      const cfg = clubZoneByName(cat.name);
+      if (cfg) clubCats.push({ cat, cfg });
     }
-    if (targets.length === 0) continue;
+    if (clubCats.length === 0) {
+      details.push(`edición ${editionId}: sin categorías del club`);
+      continue;
+    }
 
-    const results = await mapPool(targets, ZONE_FETCH_CONCURRENCY, async (t) => {
+    // Rondas a escanear: de 1 hasta la mayor ronda total (incluye playoffs).
+    const endRound = Math.max(...clubCats.map((x) => x.cat.round_count));
+
+    for (let r = 1; r <= endRound; r++) {
+      let active: ITimboActiveZone[];
       try {
-        return { t, matches: await getZoneMatches(t.zone.id, r), error: null as string | null };
+        active = await getActiveZones(r, editionId);
       } catch (e) {
-        return { t, matches: [] as ITimboMatch[], error: (e as Error).message };
-      }
-    });
-
-    for (const { t, matches, error } of results) {
-      const label = `${t.cfg.timboCategoryName}${t.zone.name ? ` [${t.zone.name}]` : ""}`;
-      if (error) {
-        details.push(`${label}: error r${r} (${error})`);
+        details.push(`edición ${editionId} ronda ${r}: error descubriendo zonas (${(e as Error).message})`);
         continue;
       }
 
-      const relevant = matches.filter((m) => {
-        if (!m.date_iso) return false;
-        const d = new Date(m.date_iso);
-        return d >= window.start && d <= window.end;
-      });
-      if (relevant.length > 0) perZone[t.zone.id] = r;
+      const targets: Array<{ zone: ITimboActiveZone; cfg: IClubZoneMapping }> = [];
+      for (const z of active) {
+        if (z.count_matches === 0) continue;
+        const hit = clubCats.find((x) => x.cat.id === z.categoryZone);
+        if (hit) targets.push({ zone: z, cfg: hit.cfg });
+      }
+      if (targets.length === 0) continue;
 
-      for (const m of relevant) {
-        const clubTeamName = clubTeamForMatch(m, t.cfg);
-        if (!clubTeamName) continue;
-        const team = teamCache.get(clubTeamName) ?? (await prisma.team.findUnique({ where: { name: clubTeamName } }));
-        teamCache.set(clubTeamName, team ?? null);
-        if (!team) {
-          details.push(`${label}: no existe Team "${clubTeamName}"`);
+      const results = await mapPool(targets, ZONE_FETCH_CONCURRENCY, async (t) => {
+        try {
+          return { t, matches: await getZoneMatches(t.zone.id, r, editionId), error: null as string | null };
+        } catch (e) {
+          return { t, matches: [] as ITimboMatch[], error: (e as Error).message };
+        }
+      });
+
+      for (const { t, matches, error } of results) {
+        const label = `[${editionId}] ${t.cfg.timboCategoryName}${t.zone.name ? ` [${t.zone.name}]` : ""}`;
+        if (error) {
+          details.push(`${label}: error r${r} (${error})`);
           continue;
         }
-        seenIds.add(m.id);
-        const info = clubInfoFromMatch(m);
-        const result = resultFromMatch(m);
-        const norm = adaptTimboMatch(m, clubTeamName, info, result);
-        // Sin horario confiable (TIMBO manda 00:00 como placeholder): se
-        // guarda dateTime null. Así no aparece como "próximo" (las queries de
-        // rango lo excluyen) y el client muestra "Horario a confirmar".
-        if (!norm.dateTime) {
-          details.push(`${label}: sin horario (id=${m.id}, ${norm.rival})`);
-        }
-        const dateTime = norm.dateTime ? new Date(norm.dateTime) : null;
-        const prev = await prisma.match.findUnique({ where: { timboId: m.id } });
-        await prisma.match.upsert({
-          where: { timboId: m.id },
-          create: {
-            timboId: m.id,
-            teamId: team.id,
-            dateTime,
-            venue: norm.venue,
-            rival: norm.rival,
-            isHome: norm.isHome,
-            category: norm.category,
-            clubGoals: norm.clubGoals,
-            rivalGoals: norm.rivalGoals,
-          },
-          update: {
-            dateTime,
-            venue: norm.venue,
-            rival: norm.rival,
-            isHome: norm.isHome,
-            clubGoals: norm.clubGoals,
-            rivalGoals: norm.rivalGoals,
-          },
+
+        const relevant = matches.filter((m) => {
+          if (!m.date_iso) return false;
+          const d = new Date(m.date_iso);
+          return d >= window.start && d <= window.end;
         });
-        synced++;
-        if (prev) updated++; else created++;
-        perCategory.set(t.cfg.timboCategoryName, (perCategory.get(t.cfg.timboCategoryName) ?? 0) + 1);
+        if (relevant.length > 0) perZone[t.zone.id] = r;
+
+        for (const m of relevant) {
+          const clubTeamName = clubTeamForMatch(m, t.cfg);
+          if (!clubTeamName) continue;
+          const team = teamCache.get(clubTeamName) ?? (await prisma.team.findUnique({ where: { name: clubTeamName } }));
+          teamCache.set(clubTeamName, team ?? null);
+          if (!team) {
+            details.push(`${label}: no existe Team "${clubTeamName}"`);
+            continue;
+          }
+          seenIds.add(m.id);
+          const info = clubInfoFromMatch(m);
+          const result = resultFromMatch(m);
+          const norm = adaptTimboMatch(m, clubTeamName, info, result);
+          if (!norm.dateTime) {
+            details.push(`${label}: sin horario (id=${m.id}, ${norm.rival})`);
+          }
+          const dateTime = norm.dateTime ? new Date(norm.dateTime) : null;
+          const prev = await prisma.match.findUnique({ where: { timboId: m.id } });
+          await prisma.match.upsert({
+            where: { timboId: m.id },
+            create: {
+              timboId: m.id,
+              teamId: team.id,
+              dateTime,
+              venue: norm.venue,
+              rival: norm.rival,
+              isHome: norm.isHome,
+              category: norm.category,
+              clubGoals: norm.clubGoals,
+              rivalGoals: norm.rivalGoals,
+            },
+            update: {
+              dateTime,
+              venue: norm.venue,
+              rival: norm.rival,
+              isHome: norm.isHome,
+              clubGoals: norm.clubGoals,
+              rivalGoals: norm.rivalGoals,
+            },
+          });
+          synced++;
+          if (prev) updated++; else created++;
+          perCategory.set(t.cfg.timboCategoryName, (perCategory.get(t.cfg.timboCategoryName) ?? 0) + 1);
+        }
       }
     }
   }
 
-  for (const { cfg } of clubCats) {
-    details.push(`${cfg.timboCategoryName}: ${perCategory.get(cfg.timboCategoryName) ?? 0} partido(s)`);
+  for (const [catName, count] of perCategory.entries()) {
+    details.push(`${catName}: ${count} partido(s)`);
   }
 
   const stale = await prisma.match.deleteMany({
@@ -183,7 +190,8 @@ export async function runTimboSync(now = new Date()): Promise<{
   removed = stale.count;
 
   await saveState({
-    editionId: TIMBO_EDITION_ID,
+    editionId: editionIds[0],
+    editionIds,
     lastSyncAt: now.toISOString(),
     window: { start: window.start.toISOString(), end: window.end.toISOString() },
     lastWindowRound: perZone,
@@ -191,7 +199,8 @@ export async function runTimboSync(now = new Date()): Promise<{
 
   return {
     ok: true,
-    editionId: TIMBO_EDITION_ID,
+    editionId: editionIds[0],
+    editionIds,
     window: { start: window.start.toISOString(), end: window.end.toISOString() },
     synced, created, updated, removed,
     perZone,
@@ -200,8 +209,6 @@ export async function runTimboSync(now = new Date()): Promise<{
 }
 
 export const syncTimbo = async (req: Request, res: Response) => {
-  // Válido por header propietario, Authorization Bearer (cron de Vercel con
-  // "secret"), query string o body. Todos comparados contra el mismo token.
   const token =
     (req.headers["x-timbo-sync-token"] as string) ??
     (typeof req.headers.authorization === "string"
