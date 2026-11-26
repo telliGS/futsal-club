@@ -1,9 +1,10 @@
 import { Request, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../config.js";
-import { weekendWindowArg, ARG_TZ_OFFSET_MS } from "../lib/timbo.js";
+import { weekendWindowArg, weekStartArg } from "../lib/timbo.js";
 
 const PARTIDO_EN_CURSO_WINDOW_MS = 2 * 3_600_000;
+const FIN_MATCH_MS = 90 * 60_000;
 
 const createMatchSchema = z.object({
   teamId: z.string().min(1),
@@ -29,27 +30,29 @@ export const getMatches = async (req: Request, res: Response) => {
 };
 
 export const getUpcoming = async (_req: Request, res: Response) => {
-  const localNow = new Date(Date.now() + ARG_TZ_OFFSET_MS);
-  const desdeEnCurso = new Date(localNow.getTime() - PARTIDO_EN_CURSO_WINDOW_MS);
-  const { start: inicioFindeActual, end: finFindeActual } = weekendWindowArg(new Date());
+  const nowDate = new Date();
+  const now = nowDate.getTime();
+  const desdeEnCurso = new Date(now - PARTIDO_EN_CURSO_WINDOW_MS);
+
+  const inicioSemana = weekStartArg(nowDate);
+  const { end: finFindeActual } = weekendWindowArg(nowDate);
 
   const matchesActuales = await prisma.match.findMany({
-    where: { dateTime: { gte: inicioFindeActual, lte: finFindeActual } },
+    where: { dateTime: { gte: inicioSemana, lte: finFindeActual } },
     include: { team: true },
     orderBy: [{ dateTime: "asc" }],
   });
 
-  const FIN_MATCH_MS = 90 * 60_000;
-  const now = Date.now();
   const quedanPorJugar = matchesActuales.some((m) => {
     if (!m.dateTime) return false;
     if (m.clubGoals !== null) return false;
-    const tiempoRestante = m.dateTime.getTime() + FIN_MATCH_MS - now;
-    return tiempoRestante > 0;
+    return m.dateTime.getTime() + FIN_MATCH_MS - now > 0;
   });
 
   if (quedanPorJugar) {
-    return res.json(matchesActuales.filter((m) => m.dateTime !== null && m.dateTime.getTime() >= desdeEnCurso.getTime()));
+    return res.json(
+      matchesActuales.filter((m) => m.dateTime !== null && m.dateTime.getTime() >= desdeEnCurso.getTime())
+    );
   }
 
   const inicioFindeSig = new Date(finFindeActual.getTime() + 1);
