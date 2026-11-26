@@ -11,20 +11,20 @@
 export const ARG_TZ_OFFSET_MS = -3 * 60 * 60 * 1000;
 
 /**
-- Ventana del "finde" (viernes 00:00 → lunes 23:59 en hora ARG).
-- Correcta incluso corriendo en UTC (serverless): calcula el día
-- local en UTC-3 y devuelve límites absolutos (epoch).
+ * Ventana del "finde" (viernes 00:00 → lunes 23:59 en hora ARG).
+ * Correcta incluso corriendo en UTC (serverless): calcula el día
+ * local en UTC-3 y devuelve límites absolutos (epoch).
  *
-- Regla: el finde EN CURSO es viernes→lunes. Por eso el LUNES sigue
-- perteneciendo al finde que recién termina (puede haber partidos ese
-- día). Recién desde el MARTES se muestra la fecha siguiente.
-- (Antes el lunes saltaba directo al próximo viernes y aparecían los
--  partidos de la fecha siguiente con la actual todavía en juego.)
+ * Regla: el finde EN CURSO es viernes→lunes. Por eso el LUNES sigue
+ * perteneciendo al finde que recién termina (puede haber partidos ese
+ * día). Recién desde el MARTES se muestra la fecha siguiente.
  */
 export function weekendWindowArg(now: Date): { start: Date; end: Date } {
   const localNow = new Date(now.getTime() + ARG_TZ_OFFSET_MS); // "hora ARG" como si fuera UTC
   const day = localNow.getUTCDay(); // 0=dom 1=lun ... 5=vie 6=sáb
-  const fridayLocal = new Date(Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), localNow.getUTCDate(), 0, 0, 0, 0));
+  const fridayLocal = new Date(
+    Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), localNow.getUTCDate(), 0, 0, 0, 0)
+  );
   if (day >= 5 || day === 0 || day === 1) {
     // vie/sáb/dom + LUNES → el finde en curso (volver al viernes:
     // vie=0, sáb=1, dom=2 y lun=3 días atrás; fórmula ((day+2)%7))
@@ -66,8 +66,7 @@ const TIMBO_HEADERS = {
 } as const;
 
 // Edición activa actual del torneo APFS (Clausura 2026).
-// Se puede descubrir dinámicamente desde el torneo; acá queda
-// pinneado porque la edición activa es estable durante el torneo.
+// Podés pasar múltiples ediciones separadas por coma en TIMBO_EDITION_IDS.
 export const TIMBO_EDITION_ID = 836000892; // clausura-2026-31
 export function getActiveEditionIds(): number[] {
   const raw = process.env.TIMBO_EDITION_IDS;
@@ -129,11 +128,9 @@ export async function getZoneMatches(
 // ------------------------------------------------------------
 // Descubrimiento de zonas por ronda.
 // TIMBO agrupa el fixture en "zonas" (fase regular, 4tos, semis,
-// Vuelta...) con IDs propios. Las fases de PLAYOFF nacen con IDs
-// nuevos que no están en CLUB_ZONES y solo se revelan al pedir el
-// fixture ronda por ronda (`fixtures?round=N`). Por eso el sync
-// descubre las zonas activas en cada ronda en vez de iterar una
-// lista hardcodeada.
+// llaves de eliminación directa, etc.) con IDs propios. Tanto las
+// zonas de grupos como las llaves de eliminación directa aparecen
+// en `fixtures?round=N` con `count_matches > 0`.
 // ------------------------------------------------------------
 
 export interface ITimboCategory {
@@ -141,7 +138,7 @@ export interface ITimboCategory {
   name: string;
   /** Última ronda con partidos jugados/publicados. */
   current_round: number;
-  /** Cantidad total de rondas de la categoría (incluye playoffs). */
+  /** Cantidad total de rondas de la categoría (incluye playoffs/eliminación directa). */
   round_count: number;
 }
 
@@ -200,7 +197,7 @@ export async function getEditionCategories(editionId: number = TIMBO_EDITION_ID)
   return parseEditionCategories(await timboFetch(`/embeded/editions/${editionId}/categories`));
 }
 
-/** Zonas con partidos en la ronda N de la edición (descubre playoffs). */
+/** Zonas / llaves con partidos en la ronda N de la edición (incluye fases eliminatorias). */
 export async function getActiveZones(round: number, editionId: number = TIMBO_EDITION_ID): Promise<ITimboActiveZone[]> {
   return parseActiveZones(await timboFetch(`/embeded/editions/${editionId}/fixtures?round=${round}`));
 }
@@ -232,9 +229,9 @@ export function involvesClub(m: ITimboMatch): boolean {
 }
 
 /**
-- Datos del club dentro del partido: rival e isHome, detectando el nombre
-- TIMBO real del club ("JOSÉ HERNÁNDEZ A/C/NEGRO..."), no el nombre del Team
-- en nuestra BD (ej. "C20" vs "JOSE HERNÁNDEZ A").
+ * Datos del club dentro del partido: rival e isHome, detectando el nombre
+ * TIMBO real del club ("JOSÉ HERNÁNDEZ A/C/NEGRO..."), no el nombre del Team
+ * en nuestra BD (ej. "C20" vs "JOSE HERNÁNDEZ A").
  */
 export function clubInfoFromMatch(m: ITimboMatch): { isHome: boolean; rival: string } {
   const isClub = (p: ITimboPosition) => norm(p.roster?.team?.name).startsWith("JOSE HERNANDEZ");
@@ -246,10 +243,10 @@ export function clubInfoFromMatch(m: ITimboMatch): { isHome: boolean; rival: str
 }
 
 /**
-- Resultado del partido para el club: los goles de TIMBO vienen alineados
-- por índice con `positions` (home en 0, visita en 1). Devuelve null si el
-- partido no está cerrado o TIMBO no publica el resultado todavía
-- (goals puede venir como [2] o [] durante el desarrollo del partido).
+ * Resultado del partido para el club: los goles de TIMBO vienen alineados
+ * por índice con `positions` (home en 0, visita en 1). Devuelve null si el
+ * partido no está cerrado o TIMBO no publica el resultado todavía
+ * (goals puede venir como [2] o [] durante el desarrollo del partido).
  */
 export function resultFromMatch(m: ITimboMatch): { clubGoals: number; rivalGoals: number } | null {
   if (!m.closed || m.show_result !== 1) return null;
@@ -275,7 +272,7 @@ export function resultFromMatch(m: ITimboMatch): { clubGoals: number; rivalGoals
 export interface IClubZoneMapping {
   /** zoneId de la categoría en TIMBO (de la edición activa) */
   categoryZone: number;
-  /** nombre de la categoría en TIMBO (solo logging) */
+  /** nombre de la categoría en TIMBO (match normalizado) */
   timboCategoryName: string;
   /** equipos del club que juegan en esa categoría: nombre TIMBO → nombre del Team en BD */
   teams: Array<{ timboName: string; clubTeamName: string }>;
@@ -298,7 +295,7 @@ export const CLUB_ZONES: IClubZoneMapping[] = [
       { timboName: "JOSE HERNANDEZ NEGRO", clubTeamName: "JH NEGRO" },
     ],
   },
-{
+  {
     categoryZone: 207747613,
     timboCategoryName: "COPA PARANÁ MASCULINA",
     teams: [
@@ -308,6 +305,7 @@ export const CLUB_ZONES: IClubZoneMapping[] = [
     ],
   },
 ];
+
 /** Equipo del club que corresponde al partido dado (por nombre TIMBO), o null. */
 export function clubTeamForMatch(m: ITimboMatch, zoneCfg: IClubZoneMapping): string | null {
   for (const t of zoneCfg.teams) {
