@@ -298,13 +298,16 @@ export const CLUB_ZONES: IClubZoneMapping[] = [
       { timboName: "JOSE HERNANDEZ NEGRO", clubTeamName: "JH NEGRO" },
     ],
   },
-  {
+{
     categoryZone: 207747613,
     timboCategoryName: "COPA PARANÁ MASCULINA",
-    teams: [{ timboName: "JOSE HERNANDEZ A", clubTeamName: "JH ELITE" }],
+    teams: [
+      { timboName: "JOSE HERNANDEZ A", clubTeamName: "JH ELITE" },
+      { timboName: "JOSE HERNANDEZ C", clubTeamName: "JH C" },
+      { timboName: "JOSE HERNANDEZ NEGRO", clubTeamName: "JH NEGRO" },
+    ],
   },
 ];
-
 /** Equipo del club que corresponde al partido dado (por nombre TIMBO), o null. */
 export function clubTeamForMatch(m: ITimboMatch, zoneCfg: IClubZoneMapping): string | null {
   for (const t of zoneCfg.teams) {
