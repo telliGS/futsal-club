@@ -304,6 +304,13 @@ export const CLUB_ZONES: IClubZoneMapping[] = [
       { timboName: "JOSE HERNANDEZ NEGRO", clubTeamName: "JH NEGRO" },
     ],
   },
+  // Torneo Finalización Elite Femenina (nov-dic 2026): misma categoría 1ra Fem.
+  // TIMBO lo crea como categoría separada dentro de la misma edición (836000892).
+  {
+    categoryZone: 1832293692,
+    timboCategoryName: "TORNEO FINALIZACIÓN ELITE FEMENINA",
+    teams: [{ timboName: "JOSE HERNANDEZ A", clubTeamName: "1ra Fem" }],
+  },
 ];
 
 /** Equipo del club que corresponde al partido dado (por nombre TIMBO), o null. */

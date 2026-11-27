@@ -153,6 +153,10 @@ describe("clubZoneByName", () => {
     assert.equal(clubZoneByName("Segunda División")?.timboCategoryName, "Segunda División");
     assert.equal(clubZoneByName("SEGUNDA DIVISION")?.timboCategoryName, "Segunda División");
     assert.equal(clubZoneByName("C13")?.teams[0].clubTeamName, "C13");
+    assert.equal(clubZoneByName("COPA PARANÁ MASCULINA")?.timboCategoryName, "COPA PARANÁ MASCULINA");
+    assert.equal(clubZoneByName("COPA PARANA MASCULINA")?.timboCategoryName, "COPA PARANÁ MASCULINA");
+    assert.equal(clubZoneByName("TORNEO FINALIZACIÓN ELITE FEMENINA")?.teams[0].clubTeamName, "1ra Fem");
+    assert.equal(clubZoneByName("TORNEO FINALIZACION ELITE FEMENINA")?.teams[0].clubTeamName, "1ra Fem");
   });
   it("null para categorías sin equipo del club", () => {
     assert.equal(clubZoneByName("Tercera División"), null);
